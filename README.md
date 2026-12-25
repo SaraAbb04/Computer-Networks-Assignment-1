@@ -10,16 +10,17 @@ A comprehensive Round-Trip Time (**RTT**) measurement, estimation, and monitorin
 ├── client.py             # Window-based TCP client, RTT estimation, Karn's algorithm, and stats reporting
 ├── dashboard.py          # Live Tkinter + Matplotlib GUI dashboard for visualizing results.csv
 ├── run_experiments.py    # Automated test runner for the 7 required evaluation scenarios
-├── results.csv           # Persistent CSV log storing finalized client session statistics
+├── results.csv            # CSV log storing finalized client session statistics
+├── experiment_results.csv # Results from the seven evaluation scenarios
+├── CN-CHW1.pdf            # Original assignment specification
 ├── tests/
-│   └── test_protocol.py  # Automated unit and integration tests for protocol compliance & error handling
-├── report.pdf            # Final technical report with experimental results and system analysis
-└── README.md             # Project documentation and usage guide
+│   └── test_protocol.py   # Automated unit and integration tests
+└── README.md              # Project documentation and usage guide
 ```
 
 ## Prerequisites
 
-* **Python 3.8+**
+* **Python 3.9+**
 * **Matplotlib** (required only for rendering bar charts in `dashboard.py`; all core networking and dashboard table components rely solely on the Python standard library):
   ```bash
   pip install matplotlib
@@ -80,10 +81,10 @@ python dashboard.py --csv results.csv --refresh-ms 2000
 python -m unittest discover -s tests -v
 
 # Execute all 7 required evaluation scenarios automatically
-python run_experiments.py
+python run_experiments.py --output experiment_results.csv
 ```
 
-## RTT Estimation & Karn's Algorithm
+## RTT Estimation, Karn's Algorithm & Exponential Backoff
 
 1. **Sample RTT Measurement (`SampleRTT`)**:
    For each acknowledged request, the elapsed time between transmission and reception is measured in milliseconds:
@@ -94,14 +95,15 @@ python run_experiments.py
    $$\text{DevRTT} = \frac{\text{SampleRTT}}{2}$$
 
 3. **Exponential Moving Average Updates** (using standard constants $\alpha = 0.125$, $\beta = 0.25$, and $K = 4$):
-   $$\text{EstimatedRTT} = (1 - \alpha)\,\text{EstimatedRTT} + \alpha\,\text{SampleRTT}$$
-   $$\text{DevRTT} = (1 - \beta)\,\text{DevRTT} + \beta\,\left|\text{SampleRTT} - \text{EstimatedRTT}\right|$$
+   The deviation is updated using the previous `EstimatedRTT`, then `EstimatedRTT` is updated:
+   $$\text{DevRTT} = (1 - \beta)\,\text{DevRTT} + \beta\,\left|\text{SampleRTT} - \text{EstimatedRTT}_{old}\right|$$
+   $$\text{EstimatedRTT}_{new} = (1 - \alpha)\,\text{EstimatedRTT}_{old} + \alpha\,\text{SampleRTT}$$
    $$\text{TimeoutInterval} = \text{EstimatedRTT} + K \times \text{DevRTT}$$
 
 4. **Karn's Algorithm & Exponential Backoff**:
    * **Ambiguity Elimination**: Any `PING` that experiences at least one timeout (`attempt > 1`) is excluded from updating `EstimatedRTT`, `DevRTT`, and summary RTT statistics (`avg_rtt_ms`, `min_rtt_ms`, `max_rtt_ms`, `jitter_ms`).
-   * **Timer Backoff**: Whenever a request times out, `TimeoutInterval` is doubled ($\text{TimeoutInterval} \leftarrow 2 \times \text{TimeoutInterval}$). It is only recalculated from the RTT formula once a new valid sample (`attempt == 1`) is received.
-   * **Late & Duplicate Responses**: If a delayed `PONG` from an earlier attempt arrives before the request exhausts all retries, the request is marked successful without recording an RTT sample, and any subsequent duplicate `PONG` packets for that sequence number are ignored.
+   * **Timer Backoff**: At the moment a request is sent, its current `TimeoutInterval` is stored with that request. When a timeout batch contains multiple requests with the same stored timeout value, the global `TimeoutInterval` is doubled only once for that group. Distinct timeout-value groups each trigger one doubling. A later valid first-attempt RTT sample recalculates the interval using the RTT formula.
+   * **Late & Duplicate Responses**: If a delayed `PONG` from an earlier attempt arrives before the request exhausts all retries, the request is marked successful without recording an RTT sample. Responses for already completed requests, duplicate responses, and responses claiming a future attempt are ignored.
 
 ## Protocol Error Codes (`ERROR <error_code>`)
 
@@ -118,3 +120,13 @@ When the server receives a malformed, out-of-state, or invalid message, it respo
 | `ERR_SESSION_MISMATCH` | The `session_id` inside the `STATS` JSON payload does not match the active connection's assigned session ID. |
 | `ERR_DUPLICATE_SESSION` | Statistics for this `session_id` have already been recorded in `results.csv` (prevents duplicate entries). |
 | `ERR_UNKNOWN_COMMAND` | The command keyword is not recognized by the protocol (`HELLO`, `PING`, or `STATS`). |
+
+## Evaluation output
+
+`run_experiments.py` runs the seven scenarios listed in the assignment. It prints per-client elapsed time, average RTT, retransmissions, and final packet-loss rate. The server writes the complete session statistics to the output CSV. The output file is overwritten when the experiment runner starts; choose another path with `--output` to preserve an earlier run.
+
+```bash
+python run_experiments.py --output experiment_results.csv
+```
+
+The automated tests use a stoppable server instance and temporary CSV files, so they do not overwrite the project's `results.csv`.
