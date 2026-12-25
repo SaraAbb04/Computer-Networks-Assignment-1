@@ -3,8 +3,8 @@ import tempfile
 import threading
 import time
 import unittest
-from Client import RTTMonitorClient
-from Server import run_server
+from client import RTTMonitorClient
+from server import run_server
 def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
