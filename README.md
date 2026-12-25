@@ -1,124 +1,120 @@
 # TCP RTT Monitor – Advanced Version
 
-سامانهٔ اندازه‌گیری، تحلیل و پایش زمان رفت‌وبرگشت (**RTT**) در ارتباطات **TCP** با استفاده از سوکت‌پروگرامینگ در پایتون. این پروژه شامل یک سرور چندنخی با قابلیت شبیه‌سازی شرایط شبکه، یک کلاینت مبتنی بر پنجره ارسال (Window-Based Transmission) همراه با الگوریتم **Karn** و یک داشبورد گرافیکی برای نمایش و تحلیل زندهٔ نتایج نشست‌هاست.
+A comprehensive Round-Trip Time (**RTT**) measurement, estimation, and monitoring system built over **TCP** using Python Socket Programming. This project implements a multi-threaded TCP server capable of simulating network delay and packet loss, a window-based TCP client featuring **Karn's Algorithm** and exponential backoff, and a real-time graphical dashboard for analyzing client session metrics.
 
----
-
-## ساختار فایل‌های پروژه
+## Project Structure
 
 ```text
 .
-├── server.py             # پیاده‌سازی TCP Server چندنخی، شبیه‌سازی تأخیر/حذف بسته و ذخیره‌سازی CSV
-├── client.py             # پیاده‌سازی TCP Client، ارسال پنجره‌ای، محاسبه RTT و الگوریتم Karn
-├── dashboard.py          # داشبورد گرافیکی (Tkinter + Matplotlib) برای تحلیل نتایج CSV
-├── run_experiments.py    # اسکریپت اجرای خودکار ۷ سناریوی آزمایشی تمرین
-├── results.csv           # فایل خروجی ثبت آمار نهایی نشست‌های کلاینت‌ها
+├── server.py             # Multi-threaded TCP server, network simulation, and thread-safe CSV logging
+├── client.py             # Window-based TCP client, RTT estimation, Karn's algorithm, and stats reporting
+├── dashboard.py          # Live Tkinter + Matplotlib GUI dashboard for visualizing results.csv
+├── run_experiments.py    # Automated test runner for the 7 required evaluation scenarios
+├── results.csv           # Persistent CSV log storing finalized client session statistics
 ├── tests/
-│   └── test_protocol.py  # تست‌های خودکار واحد و یکپارچه برای پروتکل و مدیریت خطاها
-├── report.pdf            # گزارش نهایی آزمایش‌ها و تحلیل رفتار سیستم
-└── README.md             # مستندات پروژه و راهنمای اجرا
+│   └── test_protocol.py  # Automated unit and integration tests for protocol compliance & error handling
+├── report.pdf            # Final technical report with experimental results and system analysis
+└── README.md             # Project documentation and usage guide
 ```
 
----
-
-## پیش‌نیازها
+## Prerequisites
 
 * **Python 3.8+**
-* برای نمایش نمودارهای میله‌ای در `dashboard.py` کتابخانهٔ `matplotlib` مورد نیاز است (سایر بخش‌ها تنها از کتابخانه‌های استاندارد پایتون استفاده می‌کنند):
+* **Matplotlib** (required only for rendering bar charts in `dashboard.py`; all core networking and dashboard table components rely solely on the Python standard library):
+  ```bash
+  pip install matplotlib
+  ```
 
-```bash
-pip install matplotlib
-```
+## Usage & Configuration
 
----
+### 1. Running the TCP Server (`server.py`)
 
-## راهنمای اجرا و تنظیم پارامترها
-
-### ۱. نحوه اجرای سرور (`server.py`)
-سرور به‌صورت چندنخی (Multi-Threaded) اجرا می‌شود و برای هر کلاینت یک Thread مستقل ایجاد می‌کند.
+The server listens for incoming TCP connections and spawns an independent thread per client session, plus worker threads per `PING` request to support out-of-order responses.
 
 ```bash
 python server.py --host 127.0.0.1 --port 5000 --min-delay 10 --max-delay 100 --drop-rate 0.15 --csv results.csv
 ```
 
-* `--host`: آدرس IP برای گوش دادن سرور (پیش‌فرض: `127.0.0.1`).
-* `--port`: شماره پورت TCP سرور (پیش‌فرض: `5000`).
-* `--csv`: مسیر فایل ذخیره‌سازی آمار نشست‌ها (پیش‌فرض: `results.csv`).
+* `--host`: IP address to bind the server socket to (default: `127.0.0.1`).
+* `--port`: TCP port number to listen on (default: `5000`).
+* `--csv`: Path to the output CSV file for storing session statistics (default: `results.csv`).
 
-### ۲. نحوه تنظیم تأخیر و نرخ حذف پاسخ در سرور
-برای شبیه‌سازی شرایط مختلف شبکه در سرور از پارامترهای زیر استفاده می‌شود:
+### 2. Configuring Network Delay & Drop Rate
 
-* `--min-delay <ms>`: حداقل تأخیر مصنوعی پاسخ‌دهی سرور بر حسب میلی‌ثانیه (مثلاً `10`).
-* `--max-delay <ms>`: حداکثر تأخیر مصنوعی پاسخ‌دهی سرور بر حسب میلی‌ثانیه (مثلاً `100`). سرور برای هر درخواست `PING` عددی تصادفی بین حداقل و حداکثر تأخیر انتخاب می‌کند.
-* `--drop-rate <0.0..1.0>`: احتمال حذف مصنوعی پاسخ `PONG` در سطح برنامه (مثلاً `0.15` معادل ۱۵٪ حذف پاسخ).
+The server simulates varying network conditions at the application layer using three parameters:
 
-### ۳. نحوه اجرای کلاینت (`client.py`)
-کلاینت پس از انجام Handshake (`HELLO` / `WELCOME`)، تعداد مشخصی درخواست `PING` را به‌صورت پنجره‌ای ارسال کرده و در پایان آمار نهایی (`STATS`) را برای سرور می‌فرستد.
+* `--min-delay <ms>`: Minimum artificial response delay in milliseconds (e.g., `10`).
+* `--max-delay <ms>`: Maximum artificial response delay in milliseconds (e.g., `100`). For each incoming `PING`, the server sleeps for a uniform random duration between `min-delay` and `max-delay`.
+* `--drop-rate <0.0..1.0>`: Probability of artificially dropping a `PONG` response (e.g., `0.15` corresponds to a 15% response drop rate).
+
+### 3. Running the TCP Client (`client.py`)
+
+After completing the `HELLO` / `WELCOME` handshake, the client transmits `PING` requests concurrently using a sliding/in-flight transmission window, tracks per-request timeouts independently, and sends a final single-line JSON `STATS` summary upon completion.
 
 ```bash
 python client.py cl1 100 --window 4 --max-retries 3 --host 127.0.0.1 --port 5000
 ```
 
-* **تعیین شناسه کلاینت (`client_id`):** اولین آرگومان اجباری خط فرمان است و باید یک رشتهٔ بدون فاصله باشد (در مثال بالا: `cl1`).
-* **تعیین تعداد درخواست‌ها (`total_pings`):** دومین آرگومان اجباری خط فرمان است که تعداد کل درخواست‌های منحصربه‌فرد `PING` را مشخص می‌کند و باید حداقل `20` باشد (در مثال بالا: `100`).
-* **تنظیم اندازه پنجره (`--window`):** حداکثر تعداد درخواست‌های هم‌زمان در وضعیت انتظار پاسخ (In-Flight) را تعیین می‌کند (پیش‌فرض: `4`).
-* **تنظیم حداکثر تعداد ارسال مجدد (`--max-retries`):** حداکثر دفعات ارسال مجدد یک درخواست در صورت وقوع Timeout پیش از ناموفق اعلام شدن آن را مشخص می‌کند (پیش‌فرض: `3`).
-* `--initial-timeout <ms>`: مقدار اولیهٔ `TimeoutInterval` پیش از دریافت اولین نمونهٔ معتبر RTT (پیش‌فرض: `500.0` میلی‌ثانیه).
+* **Client ID (`client_id`)**: First positional argument; a custom non-empty string without spaces (e.g., `cl1`).
+* **Request Count (`total_pings`)**: Second positional argument; total number of unique `PING` requests to send. Must be at least `20` (e.g., `100`).
+* **Window Size (`--window`)**: Maximum number of unacknowledged (`in-flight`) `PING` requests allowed concurrently (default: `4`).
+* **Max Retransmissions (`--max-retries`)**: Maximum number of retry attempts per `PING` upon timeout before marking the request as lost (default: `3`).
+* `--initial-timeout <ms>`: Initial `TimeoutInterval` in milliseconds used prior to receiving the first valid RTT sample (default: `500.0`).
+* `--host` / `--port`: Target server address and port (defaults: `127.0.0.1` and `5000`).
 
-### ۴. نحوه اجرای داشبورد (`dashboard.py`)
-برنامهٔ داشبورد فایل `results.csv` را می‌خواند و جدول آمار کلاینت‌ها، میانگین Jitter و نمودارهای مقایسه‌ای میانگین RTT و نرخ از دست رفتن بسته‌ها را نمایش می‌دهد و به‌صورت خودکار به‌روزرسانی می‌شود.
+### 4. Running the Dashboard (`dashboard.py`)
+
+The dashboard periodically reloads `results.csv` without requiring a restart and displays session tables, average jitter across sessions, client ID filtering, sorting by average RTT, and comparative bar charts for Average RTT and Packet Loss Rate.
 
 ```bash
 python dashboard.py --csv results.csv --refresh-ms 2000
 ```
 
-* `--csv`: مسیر فایل CSV برای خواندن نتایج (پیش‌فرض: `results.csv`).
-* `--refresh-ms`: بازهٔ زمانی به‌روزرسانی خودکار داشبورد بر حسب میلی‌ثانیه (پیش‌فرض: `2000`).
+* `--csv`: Path to the CSV file to monitor (default: `results.csv`).
+* `--refresh-ms`: Auto-refresh interval in milliseconds (default: `2000`).
 
-### ۵. اجرای تست‌های خودکار و سناریوهای آزمایشی
+### 5. Running Automated Tests & Evaluation Scenarios
+
 ```bash
-# اجرای تست‌های واحد
+# Run protocol and end-to-end unit tests
 python -m unittest discover -s tests -v
 
-# اجرای خودکار ۷ سناریوی آزمایشی
+# Execute all 7 required evaluation scenarios automatically
 python run_experiments.py
 ```
 
----
+## RTT Estimation & Karn's Algorithm
 
-## الگوریتم محاسبه RTT و مدیریت Timeout (الگوریتم Karn)
-
-1. **اندازه‌گیری نمونه (`SampleRTT`):** برای هر درخواست موفق، اختلاف زمان ثبت‌شده هنگام ارسال تا لحظهٔ دریافت پاسخ بر حسب میلی‌ثانیه محاسبه می‌شود:
+1. **Sample RTT Measurement (`SampleRTT`)**:
+   For each acknowledged request, the elapsed time between transmission and reception is measured in milliseconds:
    $$\text{SampleRTT} = (t_{\text{recv}} - t_{\text{send}}) \times 1000$$
 
-2. **مقداردهی اولیه (با اولین نمونه معتبر):**
+2. **Initialization (First Valid Sample)**:
    $$\text{EstimatedRTT} = \text{SampleRTT}$$
    $$\text{DevRTT} = \frac{\text{SampleRTT}}{2}$$
 
-3. **به‌روزرسانی نمایی در نمونه‌های بعدی** (با ضرایب استاندارد $\alpha = 0.125$، $\beta = 0.25$ و $K = 4$):
+3. **Exponential Moving Average Updates** (using standard constants $\alpha = 0.125$, $\beta = 0.25$, and $K = 4$):
    $$\text{EstimatedRTT} = (1 - \alpha)\,\text{EstimatedRTT} + \alpha\,\text{SampleRTT}$$
-   $$\text{DevRTT} = (1 - \beta)\,\text{DevRTT} + \beta\,|\text{SampleRTT} - \text{EstimatedRTT}|$$
+   $$\text{DevRTT} = (1 - \beta)\,\text{DevRTT} + \beta\,\left|\text{SampleRTT} - \text{EstimatedRTT}\right|$$
    $$\text{TimeoutInterval} = \text{EstimatedRTT} + K \times \text{DevRTT}$$
 
-4. **الگوریتم Karn و Backoff نمایی:**
-   * در صورت عدم دریافت پاسخ تا پایان زمان Timeout، مقدار `TimeoutInterval` دو برابر می‌شود ($\text{TimeoutInterval} \leftarrow 2 \times \text{TimeoutInterval}$) و شماره `attempt` یک واحد افزایش می‌یابد.
-   * نمونه‌های مربوط به درخواست‌هایی که حداقل یک بار ارسال مجدد شده‌اند (`attempt > 1`) در محاسبه و به‌روزرسانی `EstimatedRTT`، `DevRTT`، میانگین، کمینه، بیشینه و `Jitter` وارد نمی‌شوند تا تخمین تأخیر دچار انحراف نشود.
-   * مقدار `TimeoutInterval` پس از افزایش دو برابری، تنها با دریافت اولین `SampleRTT` معتبر جدید (`attempt == 1`) دوباره از روی فرمول محاسبه می‌شود.
+4. **Karn's Algorithm & Exponential Backoff**:
+   * **Ambiguity Elimination**: Any `PING` that experiences at least one timeout (`attempt > 1`) is excluded from updating `EstimatedRTT`, `DevRTT`, and summary RTT statistics (`avg_rtt_ms`, `min_rtt_ms`, `max_rtt_ms`, `jitter_ms`).
+   * **Timer Backoff**: Whenever a request times out, `TimeoutInterval` is doubled ($\text{TimeoutInterval} \leftarrow 2 \times \text{TimeoutInterval}$). It is only recalculated from the RTT formula once a new valid sample (`attempt == 1`) is received.
+   * **Late & Duplicate Responses**: If a delayed `PONG` from an earlier attempt arrives before the request exhausts all retries, the request is marked successful without recording an RTT sample, and any subsequent duplicate `PONG` packets for that sequence number are ignored.
 
----
+## Protocol Error Codes (`ERROR <error_code>`)
 
-## جدول کدهای خطای پروتکل (`ERROR <error_code>`)
+When the server receives a malformed, out-of-state, or invalid message, it responds with `ERROR <error_code>\n`:
 
-سرور در مواجهه با پیام‌های نامعتبر یا خارج از ترتیب منطقی پروتکل، پاسخ `ERROR <error_code>\n` ارسال می‌کند:
-
-| کد خطا (`error_code`) | توضیح و علت بروز خطا |
+| Error Code | Description & Cause |
 | :--- | :--- |
-| `ERR_INVALID_HELLO` | ساختار پیام `HELLO` نادرست است، شناسه کلاینت خالی است یا شامل کاراکتر فاصله (Space) است. |
-| `ERR_PING_BEFORE_HELLO` | کلاینت پیش از تکمیل مرحله Handshake (ارسال `HELLO` و دریافت `WELCOME`) پیام `PING` ارسال کرده است. |
-| `ERR_INVALID_PING` | قالب پیام `PING` مطابق `PING <sequence_number> <attempt>` نیست یا مقادیر عددی آن نامعتبر/کوچکتر از ۱ هستند. |
-| `ERR_STATS_BEFORE_HELLO` | کلاینت پیش از انجام Handshake اقدام به ارسال پیام `STATS` کرده است. |
-| `ERR_INVALID_STATS_JSON` | بدنهٔ پیام `STATS` در قالب JSON معتبر و تک‌خطی نیست. |
-| `ERR_INVALID_STATS_SCHEMA` | شیء JSON ارسال‌شده در `STATS` فاقد یکی از فیلدهای الزامی آمار نهایی یا دارای نوع داده نامعتبر است. |
-| `ERR_SESSION_MISMATCH` | مقدار `session_id` درون پیام `STATS` با شناسه نشست تخصیص‌داده‌شده به اتصال فعلی مطابقت ندارد. |
-| `ERR_DUPLICATE_SESSION` | آمار مربوط به این `session_id` قبلاً در فایل `results.csv` ثبت شده و از ثبت تکراری جلوگیری شده است. |
-| `ERR_UNKNOWN_COMMAND` | دستور ارسال‌شده جزو دستورات تعریف‌شدهٔ پروتکل (`HELLO`، `PING`، `STATS`) نیست. |
+| `ERR_INVALID_HELLO` | The `HELLO` command is missing a client ID, is empty, or contains whitespace characters. |
+| `ERR_PING_BEFORE_HELLO` | The client sent a `PING` request before completing the `HELLO` / `WELCOME` handshake. |
+| `ERR_INVALID_PING` | The `PING` message does not match `PING <sequence_number> <attempt>` or uses non-integer / `< 1` values. |
+| `ERR_STATS_BEFORE_HELLO` | The client sent a `STATS` message before completing the handshake. |
+| `ERR_INVALID_STATS_JSON` | The payload following `STATS` is not valid single-line JSON. |
+| `ERR_INVALID_STATS_SCHEMA` | The JSON object in `STATS` is missing required telemetry fields or has invalid field types. |
+| `ERR_SESSION_MISMATCH` | The `session_id` inside the `STATS` JSON payload does not match the active connection's assigned session ID. |
+| `ERR_DUPLICATE_SESSION` | Statistics for this `session_id` have already been recorded in `results.csv` (prevents duplicate entries). |
+| `ERR_UNKNOWN_COMMAND` | The command keyword is not recognized by the protocol (`HELLO`, `PING`, or `STATS`). |
