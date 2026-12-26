@@ -11,10 +11,14 @@ A comprehensive Round-Trip Time (**RTT**) measurement, estimation, and monitorin
 ├── dashboard.py          # Live Tkinter + Matplotlib GUI dashboard for visualizing results.csv
 ├── run_experiments.py    # Automated test runner for the 7 required evaluation scenarios
 ├── results.csv            # CSV log storing finalized client session statistics
-├── experiment_results.csv # Results from the seven evaluation scenarios
+├── experiment_results.csv # Session statistics from the seven evaluation scenarios
+├── experiment_summary.csv # Session statistics + elapsed time and experiment settings
+├── experiment_log.txt     # Recorded console evidence and trace excerpts
+├── report.pdf             # Persian experimental report
 ├── CN-CHW1.pdf            # Original assignment specification
 ├── tests/
-│   └── test_protocol.py   # Automated unit and integration tests
+│   ├── test_protocol.py   # Automated unit and integration tests
+│   └── test_dashboard.py  # Headless metric and chart tests
 └── README.md              # Project documentation and usage guide
 ```
 
@@ -65,10 +69,12 @@ python client.py cl1 100 --window 4 --max-retries 3 --host 127.0.0.1 --port 5000
 
 ### 4. Running the Dashboard (`dashboard.py`)
 
-The dashboard periodically reloads `results.csv` without requiring a restart and displays session tables, average jitter across sessions, client ID filtering, sorting by average RTT, and comparative bar charts for Average RTT and Packet Loss Rate.
+The dashboard periodically reloads `results.csv` without requiring a restart and displays all 16 CSV fields in a scrollable table, mean available session jitter, client ID filtering, sorting by average RTT, and comparative bar charts for Average RTT and Packet Loss Rate. Missing RTT values appear as N/A rather than zero.
 
 ```bash
 python dashboard.py --csv results.csv --refresh-ms 2000
+# View recorded experiments without starting the server:
+python dashboard.py --csv experiment_results.csv
 ```
 
 * `--csv`: Path to the CSV file to monitor (default: `results.csv`).
@@ -81,7 +87,7 @@ python dashboard.py --csv results.csv --refresh-ms 2000
 python -m unittest discover -s tests -v
 
 # Execute all 7 required evaluation scenarios automatically
-python run_experiments.py --output experiment_results.csv
+python run_experiments.py --output experiment_output/experiment_results.csv --log-dir experiment_output/traces
 ```
 
 ## RTT Estimation, Karn's Algorithm & Exponential Backoff
@@ -102,7 +108,7 @@ python run_experiments.py --output experiment_results.csv
 
 4. **Karn's Algorithm & Exponential Backoff**:
    * **Ambiguity Elimination**: Any `PING` that experiences at least one timeout (`attempt > 1`) is excluded from updating `EstimatedRTT`, `DevRTT`, and summary RTT statistics (`avg_rtt_ms`, `min_rtt_ms`, `max_rtt_ms`, `jitter_ms`).
-   * **Timer Backoff**: At the moment a request is sent, its current `TimeoutInterval` is stored with that request. When a timeout batch contains multiple requests with the same stored timeout value, the global `TimeoutInterval` is doubled only once for that group. Distinct timeout-value groups each trigger one doubling. A later valid first-attempt RTT sample recalculates the interval using the RTT formula.
+   * **Timer Backoff**: At the moment a request is sent, its current `TimeoutInterval` is stored with that request. The global interval is doubled only once per outstanding group sharing the same stored timeout value, even if its members expire in separate polling iterations. Once no pending attempt uses that value, the group can be forgotten. Distinct timeout-value groups each trigger one doubling. A later valid first-attempt RTT sample recalculates the interval using the RTT formula. This implementation preserves the original 50 ms lower bound on estimated timeout and 10,000 ms upper bound on estimated timeout/backoff; initial timeout is configurable. Verify these implementation bounds against the lecture slides.
    * **Late & Duplicate Responses**: If a delayed `PONG` from an earlier attempt arrives before the request exhausts all retries, the request is marked successful without recording an RTT sample. Responses for already completed requests, duplicate responses, and responses claiming a future attempt are ignored.
 
 ## Protocol Error Codes (`ERROR <error_code>`)
@@ -111,7 +117,7 @@ When the server receives a malformed, out-of-state, or invalid message, it respo
 
 | Error Code | Description & Cause |
 | :--- | :--- |
-| `ERR_INVALID_HELLO` | The `HELLO` command is missing a client ID, is empty, or contains whitespace characters. |
+| `ERR_INVALID_HELLO` | The `HELLO` command is missing a client ID, is empty, contains whitespace characters, or is repeated within the same connection. |
 | `ERR_PING_BEFORE_HELLO` | The client sent a `PING` request before completing the `HELLO` / `WELCOME` handshake. |
 | `ERR_INVALID_PING` | The `PING` message does not match `PING <sequence_number> <attempt>` or uses non-integer / `< 1` values. |
 | `ERR_STATS_BEFORE_HELLO` | The client sent a `STATS` message before completing the handshake. |
@@ -119,14 +125,20 @@ When the server receives a malformed, out-of-state, or invalid message, it respo
 | `ERR_INVALID_STATS_SCHEMA` | The JSON object in `STATS` is missing required telemetry fields or has invalid field types. |
 | `ERR_SESSION_MISMATCH` | The `session_id` inside the `STATS` JSON payload does not match the active connection's assigned session ID. |
 | `ERR_DUPLICATE_SESSION` | Statistics for this `session_id` have already been recorded in `results.csv` (prevents duplicate entries). |
+| `ERR_CLIENT_MISMATCH` | The STATS client ID differs from the HELLO identity. |
+| `ERR_INVALID_ENCODING` | Message is not valid UTF-8. |
+| `ERR_MESSAGE_TOO_LARGE` | Message exceeds 64 KiB; the server closes the connection. |
+| `ERR_STORAGE` | The server could not write session statistics. |
 | `ERR_UNKNOWN_COMMAND` | The command keyword is not recognized by the protocol (`HELLO`, `PING`, or `STATS`). |
 
 ## Evaluation output
 
-`run_experiments.py` runs the seven scenarios listed in the assignment. It prints per-client elapsed time, average RTT, retransmissions, and final packet-loss rate. The server writes the complete session statistics to the output CSV. The output file is overwritten when the experiment runner starts; choose another path with `--output` to preserve an earlier run.
+`run_experiments.py` runs the seven scenarios listed in the assignment. It prints per-client elapsed time, average RTT, retransmissions, and final packet-loss rate. The server writes the complete session statistics to the output CSV and the runner also writes `experiment_summary.csv` beside it, including elapsed time, window size, scenario and initial timeout. Existing files are protected unless `--overwrite` is explicitly supplied. Use `--log-dir` to save detailed client traces. The report and checked-in evidence describe one actual randomized execution; each run can yield different timings and losses.
 
 ```bash
-python run_experiments.py --output experiment_results.csv
+python run_experiments.py --output experiment_output/experiment_results.csv --log-dir experiment_output/traces
 ```
 
 The automated tests use a stoppable server instance and temporary CSV files, so they do not overwrite the project's `results.csv`.
+
+The dashboard charts in the report are rendered from the actual CSV values. Capture a real screenshot of the running Tkinter dashboard on your own machine before final delivery if a graphical display was unavailable during the experiments.
