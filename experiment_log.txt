@@ -1,0 +1,109 @@
+=== Scenario 1: Five concurrent clients ===
+s1_c1: elapsed=621.1ms, avgRTT=58.9666, retransmissions=1, loss=0.0%
+s1_c2: elapsed=595.3ms, avgRTT=54.326, retransmissions=1, loss=0.0%
+s1_c3: elapsed=701.7ms, avgRTT=63.5272, retransmissions=3, loss=0.0%
+s1_c4: elapsed=589.8ms, avgRTT=49.5199, retransmissions=2, loss=0.0%
+s1_c5: elapsed=594.3ms, avgRTT=60.4742, retransmissions=0, loss=0.0%
+
+=== Scenario 2: Window Size 1 vs 10 ===
+Window=1:
+s2_win1: elapsed=1847.9ms, avgRTT=42.1991, retransmissions=0, loss=0.0%
+Window=10:
+s2_win10: elapsed=370.3ms, avgRTT=55.1906, retransmissions=0, loss=0.0%
+Elapsed-time change with Window=10: 80.0%
+
+=== Scenario 3: Increased delay (10ms-200ms) ===
+s3_delay200: elapsed=904.2ms, avgRTT=122.0727, retransmissions=1, loss=0.0%
+
+=== Scenario 4: 30% response drop rate ===
+s4_drop30: elapsed=1886.8ms, avgRTT=49.5385, retransmissions=19, loss=2.5%
+
+=== Scenario 5: Delay exceeds initial timeout (800ms-1500ms) ===
+s5_late_pong: elapsed=5835.8ms, avgRTT=1094.092, retransmissions=8, loss=0.0%
+
+=== Scenario 6: Abrupt client disconnection ===
+Disconnected abruptly after WELCOME s6_abrupt 3ff4be25674c4168b8f7e52af2965cf0; no STATS message was sent.
+s6_healthy_after: elapsed=780.0ms, avgRTT=136.3744, retransmissions=0, loss=0.0%
+PASS: incomplete session not recorded; subsequent client succeeded.
+
+=== Scenario 7: Invalid protocol messages ===
+PING 1 1 -> ERROR ERR_PING_BEFORE_HELLO
+HELLO s7_invalid -> WELCOME s7_invalid 444cb88adfe940fc915a7a9e58d19d9e
+HELLO duplicate -> ERROR ERR_INVALID_HELLO
+PING 0 1 -> ERROR ERR_INVALID_PING
+UNKNOWN_CMD foo -> ERROR ERR_UNKNOWN_COMMAND
+STATS {invalid_json -> ERROR ERR_INVALID_STATS_JSON
+STATS {} -> ERROR ERR_INVALID_STATS_SCHEMA
+PASS: invalid messages did not create a CSV row.
+
+=== Recorded session summary ===
+s1_c4              | ok=30/30 | retx=2 | loss=0.0% | avgRTT=49.5199 | jitter=18.3225 | finalTO=156.7776
+s1_c2              | ok=30/30 | retx=1 | loss=0.0% | avgRTT=54.326 | jitter=31.5951 | finalTO=144.5949
+s1_c5              | ok=30/30 | retx=0 | loss=0.0% | avgRTT=60.4742 | jitter=20.1787 | finalTO=155.6456
+s1_c1              | ok=30/30 | retx=1 | loss=0.0% | avgRTT=58.9666 | jitter=25.4055 | finalTO=171.4428
+s1_c3              | ok=30/30 | retx=3 | loss=0.0% | avgRTT=63.5272 | jitter=29.7855 | finalTO=155.0368
+s2_win1            | ok=40/40 | retx=0 | loss=0.0% | avgRTT=42.1991 | jitter=12.2842 | finalTO=85.0365
+s2_win10           | ok=40/40 | retx=0 | loss=0.0% | avgRTT=55.1906 | jitter=14.1524 | finalTO=92.6433
+s3_delay200        | ok=30/30 | retx=1 | loss=0.0% | avgRTT=122.0727 | jitter=69.6796 | finalTO=389.3432
+s4_drop30          | ok=39/40 | retx=19 | loss=2.5% | avgRTT=49.5385 | jitter=17.3639 | finalTO=1798.7934
+s5_late_pong       | ok=20/20 | retx=8 | loss=0.0% | avgRTT=1094.092 | jitter=189.4271 | finalTO=1620.006
+s6_healthy_after   | ok=20/20 | retx=0 | loss=0.0% | avgRTT=136.3744 | jitter=16.2259 | finalTO=184.4146
+PASS: all seven scenarios, 11 recorded sessions.
+
+=== Actual client trace: s2_win10 ===
+[PING] seq=1 attempt=1 TO=500.00ms InFlight=1
+[PING] seq=2 attempt=1 TO=500.00ms InFlight=2
+[PING] seq=3 attempt=1 TO=500.00ms InFlight=3
+[PING] seq=4 attempt=1 TO=500.00ms InFlight=4
+[PING] seq=5 attempt=1 TO=500.00ms InFlight=5
+[PING] seq=6 attempt=1 TO=500.00ms InFlight=6
+[PING] seq=7 attempt=1 TO=500.00ms InFlight=7
+[PING] seq=8 attempt=1 TO=500.00ms InFlight=8
+[PING] seq=9 attempt=1 TO=500.00ms InFlight=9
+[PING] seq=10 attempt=1 TO=500.00ms InFlight=10
+[PONG] seq=1 attempt=1 RTT=56.73ms Est=56.73ms Dev=28.37ms TO=170.20ms InFlight=9
+[PING] seq=11 attempt=1 TO=170.20ms InFlight=10
+[PONG] seq=9 attempt=1 RTT=69.95ms Est=58.38ms Dev=24.58ms TO=156.71ms InFlight=9
+[PING] seq=12 attempt=1 TO=156.71ms InFlight=10
+[PONG] seq=8 attempt=1 RTT=73.28ms Est=60.25ms Dev=22.16ms TO=148.88ms InFlight=9
+[PING] seq=13 attempt=1 TO=148.88ms InFlight=10
+[PONG] seq=5 attempt=1 RTT=77.73ms Est=62.43ms Dev=20.99ms TO=146.39ms InFlight=9
+[PING] seq=14 attempt=1 TO=146.39ms InFlight=10
+[PONG] seq=2 attempt=1 RTT=82.96ms Est=65.00ms Dev=20.87ms TO=148.49ms InFlight=9
+[PONG] seq=10 attempt=1 RTT=82.95ms Est=67.24ms Dev=20.14ms TO=147.81ms InFlight=8
+[PONG] seq=3 attempt=1 RTT=82.99ms Est=69.21ms Dev=19.04ms TO=145.38ms InFlight=7
+[PING] seq=15 attempt=1 TO=145.38ms InFlight=8
+[PING] seq=16 attempt=1 TO=145.38ms InFlight=9
+[PING] seq=17 attempt=1 TO=145.38ms InFlight=10
+
+=== Actual client trace: s5_late_pong ===
+[PING] seq=1 attempt=1 TO=400.00ms InFlight=1
+[PING] seq=2 attempt=1 TO=400.00ms InFlight=2
+[PING] seq=3 attempt=1 TO=400.00ms InFlight=3
+[PING] seq=4 attempt=1 TO=400.00ms InFlight=4
+[RETRY] seq=1 attempt=2 new_TO=800.00ms
+[RETRY] seq=2 attempt=2 new_TO=800.00ms
+[RETRY] seq=3 attempt=2 new_TO=800.00ms
+[RETRY] seq=4 attempt=2 new_TO=800.00ms
+[PONG-RETRY-OK] seq=2 pong_attempt=1 current_attempt=2 (RTT sample skipped)
+[PING] seq=5 attempt=1 TO=800.00ms InFlight=4
+[PONG-RETRY-OK] seq=3 pong_attempt=1 current_attempt=2 (RTT sample skipped)
+[PING] seq=6 attempt=1 TO=800.00ms InFlight=4
+[RETRY] seq=1 attempt=3 new_TO=1600.00ms
+[RETRY] seq=4 attempt=3 new_TO=1600.00ms
+[PONG-RETRY-OK] seq=1 pong_attempt=1 current_attempt=3 (RTT sample skipped)
+[PING] seq=7 attempt=1 TO=1600.00ms InFlight=4
+[PONG-RETRY-OK] seq=4 pong_attempt=1 current_attempt=3 (RTT sample skipped)
+[PING] seq=8 attempt=1 TO=1600.00ms InFlight=4
+[RETRY] seq=5 attempt=2 new_TO=1600.00ms
+[RETRY] seq=6 attempt=2 new_TO=1600.00ms
+[PONG-RETRY-OK] seq=6 pong_attempt=1 current_attempt=2 (RTT sample skipped)
+[PING] seq=9 attempt=1 TO=1600.00ms InFlight=4
+[PONG-RETRY-OK] seq=5 pong_attempt=1 current_attempt=2 (RTT sample skipped)
+[PING] seq=10 attempt=1 TO=1600.00ms InFlight=4
+[PONG] seq=7 attempt=1 RTT=985.16ms Est=985.16ms Dev=492.58ms TO=2955.49ms InFlight=3
+[PING] seq=11 attempt=1 TO=2955.49ms InFlight=4
+[PONG] seq=8 attempt=1 RTT=1122.08ms Est=1002.28ms Dev=403.66ms TO=2616.94ms InFlight=3
+[PING] seq=12 attempt=1 TO=2616.94ms InFlight=4
+[PONG] seq=9 attempt=1 RTT=955.61ms Est=996.44ms Dev=314.41ms TO=2254.10ms InFlight=3
+[PING] seq=13 attempt=1 TO=2254.10ms InFlight=4
