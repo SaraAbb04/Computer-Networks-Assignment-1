@@ -1,6 +1,7 @@
 """TCP RTT Monitor client with window-based transmission and Karn's algorithm."""
 import argparse
 import json
+import math
 import socket
 import threading
 import time
@@ -29,8 +30,10 @@ class RTTMonitorClient:
             raise ValueError("window_size must be at least 1.")
         if max_retries < 0:
             raise ValueError("max_retries must be non-negative.")
-        if initial_timeout_ms <= 0:
+        if not math.isfinite(initial_timeout_ms) or initial_timeout_ms <= 0:
             raise ValueError("initial_timeout_ms must be positive.")
+        if not 1 <= port <= 65535:
+            raise ValueError("port must be between 1 and 65535.")
         self.client_id = client_id
         self.total_pings = total_pings
         self.host = host
@@ -43,6 +46,8 @@ class RTTMonitorClient:
         self.send_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.stats_ack_event = threading.Event()
+        self.receiver_done = threading.Event()
+        self.backed_off_timeouts = set()
         self.server_error: Optional[str] = None
         self.next_seq_to_send = 1
         self.in_flight: Dict[int, PingState] = {}
@@ -72,23 +77,36 @@ class RTTMonitorClient:
             self.dev_rtt_ms = ((1.0 - BETA) * self.dev_rtt_ms + BETA * abs(sample_rtt_ms - self.estimated_rtt_ms))
             self.estimated_rtt_ms = ((1.0 - ALPHA) * self.estimated_rtt_ms + ALPHA * sample_rtt_ms)
         self.timeout_interval_ms = min(MAX_TIMEOUT_MS, max(MIN_TIMEOUT_MS, self.estimated_rtt_ms + K_FACTOR * self.dev_rtt_ms),)
-    def _receiver_loop(self) -> None:
+    def _receiver_loop(self, buffer: bytes = b"") -> None:
         assert self.sock is not None
-        buffer = b""
         try:
             while not self.stop_event.is_set():
-                chunk = self.sock.recv(4096)
-                if not chunk:
-                    break
-                buffer += chunk
                 while b"\n" in buffer:
                     raw_line, buffer = buffer.split(b"\n", 1)
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if line:
                         self._handle_server_line(line)
-        except OSError:
-            # Socket shutdown is expected when run() finishes.
-            pass
+                    if self.server_error:
+                        return
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    break
+                buffer += chunk
+                if len(buffer) > 65536:
+                    self.server_error = "Server message too large."
+                    return
+        except OSError as exc:
+            if not self.stop_event.is_set():
+                self.server_error = str(exc)
+        finally:
+            self.receiver_done.set()
+
+    def _check_connection(self) -> None:
+        if self.server_error:
+            raise RuntimeError(self.server_error)
+        if self.receiver_done.is_set():
+            raise ConnectionError("Server disconnected before completion.")
+
     def _handle_server_line(self, line: str) -> None:
         parts = line.split(" ", 1)
         command = parts[0]
@@ -112,25 +130,31 @@ class RTTMonitorClient:
                 self.in_flight.pop(seq)
                 state.status = "SUCCESS"
                 self.completed[seq] = state
-                if attempt == state.attempt:
+                if attempt == state.attempt == 1:
                     sample_rtt_ms = (received_at - state.sent_time) * 1000.0
                     self._update_rtt_karn(seq, attempt, sample_rtt_ms)
                     print(f"[PONG] seq={seq} attempt={attempt} RTT={sample_rtt_ms:.2f}ms " f"Est={self.estimated_rtt_ms:.2f}ms Dev={self.dev_rtt_ms:.2f}ms " f"TO={self.timeout_interval_ms:.2f}ms InFlight={len(self.in_flight)}")
                 else:
-                    # An earlier attempt arrived before final failure: success, no RTT sample.
-                    print(f"[PONG-LATE-OK] seq={seq} pong_attempt={attempt} " f"current_attempt={state.attempt} (RTT sample skipped)")
+                    # All retransmitted sequences are successful but excluded from RTT estimation.
+                    print(f"[PONG-RETRY-OK] seq={seq} pong_attempt={attempt} " f"current_attempt={state.attempt} (RTT sample skipped)")
         elif command == "STATS_OK" and len(parts) == 2:
             if parts[1].strip() == self.session_id:
                 self.stats_ack_event.set()
         elif command == "ERROR":
             self.server_error = line
             print(f"[SERVER ERROR] {line}")
+    def _prune_timeout_groups(self) -> None:
+        """Forget a timeout cohort only when no pending attempt uses that value."""
+        self.backed_off_timeouts.intersection_update(state.attempt_timeout_ms for state in self.in_flight.values())
+
     def _apply_timeout_backoff(self, timed_out_states: List[PingState]) -> float:
-        """Double TimeoutInterval once per distinct timeout value in this batch."""
+        """Double once per outstanding timeout value, across polling iterations."""
         timeout_groups = {state.attempt_timeout_ms for state in timed_out_states}
-        for _ in timeout_groups:
+        for timeout_value in timeout_groups - self.backed_off_timeouts:
             self.timeout_interval_ms = min(MAX_TIMEOUT_MS, self.timeout_interval_ms * 2.0)
+            self.backed_off_timeouts.add(timeout_value)
         return self.timeout_interval_ms
+
     def _compute_stats(self) -> dict:
         successful = sum(state.status == "SUCCESS" for state in self.completed.values())
         lost = self.total_pings - successful
@@ -147,31 +171,36 @@ class RTTMonitorClient:
         return {"client_id": self.client_id, "session_id": self.session_id, "total_pings": self.total_pings, "successful_pings": successful, "lost_pings": lost, "total_attempts": self.total_attempts, "retransmissions": self.retransmissions, "packet_loss_rate": round(packet_loss_rate, 4), "valid_rtt_samples": len(values), "avg_rtt_ms": round(avg_rtt, 4) if avg_rtt is not None else None, "min_rtt_ms": round(min_rtt, 4) if min_rtt is not None else None, "max_rtt_ms": round(max_rtt, 4) if max_rtt is not None else None, "jitter_ms": round(jitter, 4) if jitter is not None else None, "estimated_rtt_ms": (round(self.estimated_rtt_ms, 4) if self.estimated_rtt_ms is not None else None), "dev_rtt_ms": (round(self.dev_rtt_ms, 4) if self.dev_rtt_ms is not None else None), "timeout_ms": round(self.timeout_interval_ms, 4),}
     def run(self) -> dict:
         self.sock = socket.create_connection((self.host, self.port), timeout=10.0)
-        self.sock.settimeout(None)
-        self._send_line(f"HELLO {self.client_id}")
-        buffer = b""
-        while self.session_id is None:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise RuntimeError("Connection closed before WELCOME.")
-            buffer += chunk
-            while b"\n" in buffer:
-                raw_line, buffer = buffer.split(b"\n", 1)
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if line.startswith("WELCOME "):
-                    parts = line.split()
-                    if len(parts) != 3:
-                        raise RuntimeError(f"Malformed WELCOME response: {line}")
-                    self.session_id = parts[2]
-                    break
-                if line.startswith("ERROR "):
-                    raise RuntimeError(f"Handshake failed: {line}")
-        receiver = threading.Thread(target=self._receiver_loop, daemon=True)
-        receiver.start()
+        receiver = None
         try:
+            self._send_line(f"HELLO {self.client_id}")
+            buffer = b""
+            deadline = time.monotonic() + 10.0
+            while b"\n" not in buffer:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Timed out waiting for WELCOME.")
+                self.sock.settimeout(remaining)
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise ConnectionError("Connection closed before WELCOME.")
+                buffer += chunk
+                if len(buffer) > 65536:
+                    raise RuntimeError("Handshake message too large.")
+            raw_line, buffer = buffer.split(b"\n", 1)
+            line = raw_line.decode("utf-8").strip()
+            parts = line.split()
+            if len(parts) != 3 or parts[0] != "WELCOME" or parts[1] != self.client_id:
+                raise RuntimeError(f"Handshake failed: {line}")
+            self.session_id = parts[2]
+            self.sock.settimeout(None)
+            receiver = threading.Thread(target=self._receiver_loop, args=(buffer,), daemon=True)
+            receiver.start()
             while True:
-                now = time.monotonic()
+                self._check_connection()
                 with self.lock:
+                    self._prune_timeout_groups()
+                    now = time.monotonic()
                     timed_out_seqs = [seq for seq, state in self.in_flight.items() if (now - state.sent_time) * 1000.0 >= state.attempt_timeout_ms]
                     timed_out_states = [self.in_flight[seq] for seq in timed_out_seqs]
                     retry_timeout = self._apply_timeout_backoff(timed_out_states)
@@ -189,6 +218,7 @@ class RTTMonitorClient:
                             state.status = "FAILED"
                             self.completed[seq] = self.in_flight.pop(seq)
                             print(f"[FAILED] seq={state.seq} after {self.max_retries + 1} attempts")
+                    self._prune_timeout_groups()
                     while (self.next_seq_to_send <= self.total_pings and len(self.in_flight) < self.window_size):
                         seq = self.next_seq_to_send
                         self.next_seq_to_send += 1
@@ -196,15 +226,21 @@ class RTTMonitorClient:
                         self.in_flight[seq] = state
                         self.total_attempts += 1
                         self._send_line(f"PING {seq} 1")
+                        print(f"[PING] seq={seq} attempt=1 TO={state.attempt_timeout_ms:.2f}ms InFlight={len(self.in_flight)}")
                     done = self.next_seq_to_send > self.total_pings and not self.in_flight
                 if done:
                     break
                 time.sleep(0.005)
             stats = self._compute_stats()
-            self._send_line("STATS " + json.dumps(stats, separators=(",", ":")))
-            if not self.stats_ack_event.wait(timeout=5.0):
-                detail = f" Server response: {self.server_error}" if self.server_error else ""
-                raise TimeoutError("Timed out waiting for STATS_OK acknowledgement." + detail)
+            self._check_connection()
+            self._send_line("STATS " + json.dumps(stats, separators=(",", ":"), allow_nan=False))
+            deadline = time.monotonic() + 5.0
+            while not self.stats_ack_event.wait(timeout=0.05):
+                if self.stats_ack_event.is_set():
+                    break
+                self._check_connection()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Timed out waiting for STATS_OK acknowledgement.")
             return stats
         finally:
             self.stop_event.set()
@@ -214,7 +250,8 @@ class RTTMonitorClient:
                 except OSError:
                     pass
                 self.sock.close()
-            receiver.join(timeout=1.0)
+            if receiver is not None:
+                receiver.join(timeout=1.0)
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TCP RTT Monitor Client")
     parser.add_argument("client_id", help="Client identifier without spaces")
