@@ -7,7 +7,6 @@ import os
 import random
 import socket
 import threading
-import time
 import uuid
 from typing import Optional, Tuple
 CSV_COLUMNS = ["client_id", "session_id", "total_pings", "successful_pings", "lost_pings", "total_attempts", "retransmissions", "packet_loss_rate", "valid_rtt_samples", "avg_rtt_ms", "min_rtt_ms", "max_rtt_ms", "jitter_ms", "estimated_rtt_ms", "dev_rtt_ms", "timeout_ms",]
@@ -30,7 +29,10 @@ class CSVStorage:
                     csv.writer(file).writerow(CSV_COLUMNS)
                 return
             with open(self.filepath, "r", newline="", encoding="utf-8") as file:
-                for row in csv.DictReader(file):
+                reader = csv.DictReader(file)
+                if reader.fieldnames != CSV_COLUMNS:
+                    raise ValueError("Existing CSV header does not match the protocol.")
+                for row in reader:
                     session_id = row.get("session_id")
                     if session_id:
                         self._recorded_sessions.add(session_id)
@@ -78,7 +80,10 @@ def validate_stats_payload(payload: object) -> bool:
             continue
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return False
-        if not math.isfinite(value) or value < 0:
+        try:
+            if not math.isfinite(value) or value < 0:
+                return False
+        except OverflowError:
             return False
     if payload["packet_loss_rate"] > 100 or payload["timeout_ms"] <= 0:
         return False
@@ -88,9 +93,13 @@ def validate_stats_payload(payload: object) -> bool:
     if samples == 0:
         if any(payload[field] is not None for field in OPTIONAL_FLOAT_FIELDS):
             return False
-    elif payload["avg_rtt_ms"] is None or payload["min_rtt_ms"] is None or payload["max_rtt_ms"] is None:
-        return False
-    return True
+    else:
+        required_rtt = ("avg_rtt_ms", "min_rtt_ms", "max_rtt_ms", "estimated_rtt_ms", "dev_rtt_ms")
+        if any(payload[field] is None for field in required_rtt):
+            return False
+        if not payload["min_rtt_ms"] <= payload["avg_rtt_ms"] <= payload["max_rtt_ms"]:
+            return False
+    return (payload["jitter_ms"] is None) if samples < 2 else (payload["jitter_ms"] is not None)
 class ClientSessionHandler(threading.Thread):
     def __init__(self, conn: socket.socket, addr, min_delay_ms: float, max_delay_ms: float, drop_rate: float, storage: CSVStorage,) -> None:
         super().__init__(daemon=True)
@@ -102,7 +111,7 @@ class ClientSessionHandler(threading.Thread):
         self.storage = storage
         self.send_lock = threading.Lock()
         self.workers_lock = threading.Lock()
-        self.active_workers = []
+        self.active_workers = set()
         self.worker_stop_event = threading.Event()
         self.hello_received = False
         self.client_id: Optional[str] = None
@@ -116,12 +125,17 @@ class ClientSessionHandler(threading.Thread):
         except OSError:
             return False
     def _handle_ping_worker(self, seq: int, attempt: int) -> None:
-        delay_ms = random.uniform(self.min_delay_ms, self.max_delay_ms)
-        if self.worker_stop_event.wait(delay_ms / 1000.0):
-            return
-        if random.random() < self.drop_rate or self.worker_stop_event.is_set():
-            return
-        self.send_line(f"PONG {seq} {attempt}")
+        try:
+            delay_ms = random.uniform(self.min_delay_ms, self.max_delay_ms)
+            if self.worker_stop_event.wait(delay_ms / 1000.0):
+                return
+            if random.random() < self.drop_rate or self.worker_stop_event.is_set():
+                return
+            self.send_line(f"PONG {seq} {attempt}")
+        finally:
+            with self.workers_lock:
+                self.active_workers.discard(threading.current_thread())
+
     def handle_line(self, line: str) -> bool:
         line = line.strip()
         if not line:
@@ -134,7 +148,7 @@ class ClientSessionHandler(threading.Thread):
                 self.send_line("ERROR ERR_INVALID_HELLO")
                 return True
             self.client_id = client_id
-            self.session_id = uuid.uuid4().hex[:12]
+            self.session_id = uuid.uuid4().hex
             self.hello_received = True
             self.send_line(f"WELCOME {self.client_id} {self.session_id}")
             return True
@@ -156,7 +170,7 @@ class ClientSessionHandler(threading.Thread):
                 return True
             worker = threading.Thread(target=self._handle_ping_worker, args=(seq, attempt), daemon=True)
             with self.workers_lock:
-                self.active_workers.append(worker)
+                self.active_workers.add(worker)
             worker.start()
             return True
         if command == "STATS":
@@ -177,12 +191,18 @@ class ClientSessionHandler(threading.Thread):
             if payload["session_id"] != self.session_id:
                 self.send_line("ERROR ERR_SESSION_MISMATCH")
                 return True
-            # No further PONGs are needed after the client submits its final statistics.
-            self.worker_stop_event.set()
-            ok, reason = self.storage.append_stats(payload)
+            if payload["client_id"] != self.client_id:
+                self.send_line("ERROR ERR_CLIENT_MISMATCH")
+                return True
+            try:
+                ok, reason = self.storage.append_stats(payload)
+            except OSError:
+                self.send_line("ERROR ERR_STORAGE")
+                return False
             if not ok:
                 self.send_line(f"ERROR {reason}")
                 return True
+            self.worker_stop_event.set()
             self.send_line(f"STATS_OK {self.session_id}")
             return False
         self.send_line("ERROR ERR_UNKNOWN_COMMAND")
@@ -197,25 +217,39 @@ class ClientSessionHandler(threading.Thread):
                 buffer += chunk
                 while b"\n" in buffer:
                     raw_line, buffer = buffer.split(b"\n", 1)
-                    if not self.handle_line(raw_line.decode("utf-8", errors="replace")):
+                    if len(raw_line) > 65536:
+                        self.send_line("ERROR ERR_MESSAGE_TOO_LARGE")
                         return
+                    try:
+                        line = raw_line.decode("utf-8")
+                    except UnicodeDecodeError:
+                        self.send_line("ERROR ERR_INVALID_ENCODING")
+                        continue
+                    if not self.handle_line(line):
+                        return
+                if len(buffer) > 65536:
+                    self.send_line("ERROR ERR_MESSAGE_TOO_LARGE")
+                    return
         except OSError:
             pass
         finally:
             self.worker_stop_event.set()
+            try:
+                self.conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             with self.workers_lock:
                 workers = list(self.active_workers)
             for worker in workers:
-                worker.join(timeout=1.0)
-            try:
-                self.conn.close()
-            except OSError:
-                pass
+                worker.join()
+            self.conn.close()
 def run_server(host: str, port: int, min_delay: float, max_delay: float, drop_rate: float, csv_path: str, stop_event: Optional[threading.Event] = None,) -> None:
-    if min_delay < 0 or max_delay < min_delay:
+    if not all(math.isfinite(x) for x in (min_delay, max_delay, drop_rate)) or min_delay < 0 or max_delay < min_delay:
         raise ValueError("Invalid delay bounds.")
     if not 0.0 <= drop_rate <= 1.0:
         raise ValueError("drop_rate must be between 0.0 and 1.0.")
+    if not 1 <= port <= 65535:
+        raise ValueError("port must be between 1 and 65535.")
     storage = CSVStorage(csv_path)
     server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
