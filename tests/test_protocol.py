@@ -81,6 +81,29 @@ class TestTCPMonitor(ServerTestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["client_id"], "c1")
         self.assertEqual(rows[0]["session_id"], stats["session_id"])
+    def test_fragmented_and_coalesced_messages(self):
+        with self.connect() as sock, sock.makefile("rb") as reader:
+            sock.sendall(b"HEL")
+            sock.sendall(b"LO c1\nPING 1 1\nPING 2 1\n")
+            self.assertTrue(reader.readline().decode().startswith("WELCOME c1 "))
+            self.assertEqual({reader.readline().decode().strip(), reader.readline().decode().strip()},
+                             {"PONG 1 1", "PONG 2 1"})
+
+    def test_mismatched_stats_client_id_is_rejected(self):
+        import json
+        with self.connect() as sock:
+            sock.sendall(b"HELLO first\n")
+            session = self.read_line(sock).split()[2]
+            payload = dict(client_id="wrong", session_id=session, total_pings=20,
+                           successful_pings=20, lost_pings=0, total_attempts=20,
+                           retransmissions=0, packet_loss_rate=0, valid_rtt_samples=20,
+                           avg_rtt_ms=10, min_rtt_ms=5, max_rtt_ms=15, jitter_ms=1,
+                           estimated_rtt_ms=10, dev_rtt_ms=2, timeout_ms=18)
+            sock.sendall(("STATS " + json.dumps(payload) + "\n").encode())
+            self.assertEqual(self.read_line(sock), "ERROR ERR_CLIENT_MISMATCH")
+            with open(self.csv_path, newline="", encoding="utf-8") as file:
+                self.assertEqual(list(csv.DictReader(file)), [])
+
     def test_duplicate_hello_is_rejected(self):
         with self.connect() as sock:
             sock.sendall(b"HELLO first\n")
@@ -95,6 +118,33 @@ class TestClientAlgorithms(unittest.TestCase):
         states = [PingState(seq=1, attempt_timeout_ms=100.0), PingState(seq=2, attempt_timeout_ms=100.0), PingState(seq=3, attempt_timeout_ms=200.0),]
         new_timeout = client._apply_timeout_backoff(states)
         self.assertEqual(new_timeout, 400.0)
+    def test_staggered_timeouts_do_not_backoff_twice(self):
+        client = self.make_client()
+        first = PingState(seq=1, attempt_timeout_ms=100.0)
+        second = PingState(seq=2, attempt_timeout_ms=100.0)
+        client.in_flight = {1: first, 2: second}
+        self.assertEqual(client._apply_timeout_backoff([first]), 200.0)
+        first.attempt_timeout_ms = 200.0
+        client._prune_timeout_groups()
+        self.assertEqual(client._apply_timeout_backoff([second]), 200.0)
+        second.attempt_timeout_ms = 200.0
+        client._prune_timeout_groups()
+        self.assertEqual(client._apply_timeout_backoff([first, second]), 400.0)
+
+    def test_matching_retry_before_rtt_sample_does_not_crash(self):
+        client = self.make_client()
+        client.in_flight[1] = PingState(seq=1, attempt=2, sent_time=time.monotonic())
+        client._handle_server_line("PONG 1 2")
+        self.assertEqual(client.completed[1].status, "SUCCESS")
+        self.assertIsNone(client.estimated_rtt_ms)
+        self.assertEqual(client.valid_rtt_samples, [])
+
+    def test_jitter_order_and_empty_samples(self):
+        client = self.make_client()
+        self.assertIsNone(client._compute_stats()["jitter_ms"])
+        client.valid_rtt_samples = [(3, 40.0), (1, 10.0), (2, 30.0)]
+        self.assertEqual(client._compute_stats()["jitter_ms"], 15.0)
+
     def test_karn_excludes_retransmitted_attempts(self):
         client = self.make_client()
         client._update_rtt_karn(seq=1, attempt=2, sample_rtt_ms=80.0)
